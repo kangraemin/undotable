@@ -1,70 +1,91 @@
 # UndoTable
 
-**Take something apart, photo by photo. UndoTable remembers which part came off where, and walks you back in reverse.**
+Take something apart, photograph each part as it comes off, and UndoTable remembers which step it came from. When it is time to put things back together, it plays the steps in reverse.
 
-**Try it:** https://kangraemin.github.io/undotable/ (press "Try the sample") · **Demo video:** https://youtu.be/76SbhcEdTPQ
+**한국어 요약.** 물건을 분해하면서 단계마다 사진을 찍으면 어떤 부품이 빠졌는지 찾아서 표시해 주는 웹앱입니다. 조립할 때는 순서를 거꾸로 보여 주고, 책상에 남은 부품을 찍으면 몇 번째 단계 부품인지 알려 줍니다. 사진은 밖으로 보내지 않고 브라우저 안에서만 처리합니다.
 
-You open a desk fan and three screws, a clip and a cap come out. Twenty minutes later there is a loose screw on the table and no idea where it came from. UndoTable is for the first-time tinkerer who wants to put it back without a spare part.
+**[Open the app](https://kangraemin.github.io/undotable/)** (press "Try the sample") · [Demo video](https://youtu.be/76SbhcEdTPQ)
 
-1. **Snap a photo after each part you remove.** The app lines the new photo up with the previous one and boxes what disappeared.
-2. **Name the part.** You get a suggestion, or you type your own. Fix a box or draw one if the app missed it.
-3. **Put it back.** The steps play in reverse, with each part circled on the photo where it still was.
-4. **Where does this go?** Photograph a loose part. The app says which step it came off at, or, when it can't tell, shows its two best guesses.
+![Top view of a small desk fan with its front cover off. UndoTable has drawn an orange box marked 1 around the fan's orange centre cap](og.png)
 
-Everything runs in your browser. Photos never leave the device, there is no server and you don't need an API key. The first run downloads the image models, about 110 MB, and after that they come from the browser cache.
+*The sample teardown that ships with the app. Its photos are AI-generated.*
 
-## Try it
+## What you can do
 
-```bash
-npm run serve      # or: python3 -m http.server 8642
-# open http://localhost:8642 and press "Try the sample"
-```
+1. **Take apart.** Photograph the object, remove a part, photograph it again. UndoTable compares the two photos and draws a box around what is gone. You can draw the box yourself, rename the part or change the count.
+2. **Ask about a loose part.** Photograph a screw or cover lying on the table. The app shows the step it came from, or the two most likely steps when it is not sure.
+3. **Put it back.** The steps play in reverse, each with its photo and boxes, and you tick parts off as they go back in.
 
-The sample is a desk fan teardown made of **AI-generated photos**; the app says so on screen.
+There is no account and no server to upload to. Photos stay in your browser's storage. The first photo comparison downloads about 110 MB of models.
+
+## What is interesting inside
+
+**Line up the photos before comparing them.** Two hand-held photos never sit exactly on top of each other. On the test set that imitates a hand-held camera, comparing without lining up got 2 of 5 steps roughly right, missed one, and boxed lamp shadows and edges in the other two. [`src/vision.js`](src/vision.js) finds matching points in both photos (ORB features), works out how the camera moved (a RANSAC homography) and warps one photo onto the other. It then evens out the exposure and looks for regions whose colour changed. A second pass at higher resolution runs only when the first finds nothing. That pass, plus a smaller minimum region size, is how it catches screws only 15 to 20 pixels wide in a 1448-pixel photo.
+
+**Recognise a part never seen before, without training.** [`src/engine.js`](src/engine.js) cuts the part out of its background and turns it into a list of numbers with DINOv2, an image model that runs in the browser. A small colour score is added. Of 48 combinations tried on 10 lookups, this one put the right step first in 9; the first version, built on CLIP, managed 4. Those 10 lookups come from the two photo sets used to choose the settings. A loose part is matched to the closest saved one. A second model, CLIP, suggests a name from a list of 50 part names.
+
+**Say "not sure" out loud.** [`src/match.js`](src/match.js) shows one answer only when the best step is clearly ahead of the second. Otherwise it shows both. Parts you have already put back are left out of the search.
+
+## How well it works
+
+Measured on four sets of five steps. **The photos are AI-generated**, not real phone photos. Two sets were used to choose the settings. The third, a TV remote, was made afterwards, and the fourth is the same remote shifted, turned, zoomed and re-lit to imitate a hand-held camera. Details are in [`tests/photos/RESULTS.md`](tests/photos/RESULTS.md), pictures in [`tests/photos/results/`](tests/photos/results/).
+
+| Question | Result |
+|---|---|
+| Was the removed part boxed? | 20 of 20 steps, no false boxes (one box is loose) |
+| Loose part, one confident answer | 9 of 20 lookups, all 9 right |
+| Loose part, two steps shown | 11 of 20 lookups, the right step among them in 10 |
+
+Confident answers were rarer on the two remote sets: 3 of 10 lookups, against 6 of 10 on the sets used for tuning.
 
 ## How it works
 
-| Job | How | Code |
-|---|---|---|
-| Line two photos up | ORB keypoints + RANSAC homography (OpenCV.js) | `src/vision.js` `align` |
-| Find what came off | Lab colour difference after matching exposure, adaptive threshold, connected regions. If nothing is found, a second, finer pass at 1600 px catches screws | `src/vision.js` `changes`, `detect` |
-| Remember a part | DINOv2-small image vector of the changed pixels and of the crop, plus a colour histogram | `src/engine.js` `describe` |
-| Suggest a name | CLIP image vector against 50 precomputed part-name vectors | `src/match.js` `suggestNames`, `data/vocab.json` |
-| Match a loose part | Cut the part out of its background (GrabCut), compare it with every stored part that isn't back in yet, then decide: sure, not sure (two shown) or no close match (two best guesses); each card is a different step | `src/engine.js` `lookup`, `src/match.js` `rank` |
-| Keep the teardown | IndexedDB on the device | `src/store.js` |
+```mermaid
+flowchart LR
+  A[Photo before] --> C[Line up photos]
+  B[Photo after] --> C
+  C --> D[Find changed regions]
+  D --> E[Cut out part]
+  E --> F["DINOv2 + colour"]
+  E --> N[CLIP name suggestion]
+  F --> S[("Browser storage")]
+  N --> S
+  L[Loose part photo] --> G["DINOv2 + colour"] --> M[Closest step]
+  S --> M
+```
 
-The models run with [Transformers.js](https://huggingface.co/docs/transformers.js) and [OpenCV.js](https://docs.opencv.org/4.x/d5/d10/tutorial_js_root.html), both loaded from jsDelivr.
+## Run it
 
-## Does it work? Tested on generated photos
+Plain HTML, CSS and JavaScript with no build step. You need Python 3 for the local server and Node for the tests.
 
-I had no teardown photos of my own, so I generated four sets with an image model, edited step by step:
-- a desk fan
-- a keyboard
-- a TV remote, held out
-- the same remote with every shot moved, turned, zoomed and re-exposed
+```bash
+npm run serve      # http://localhost:8642
+```
 
-The full write-up is in [`tests/photos/RESULTS.md`](tests/photos/RESULTS.md).
-
-- **Spotting what came off:** the removed part was boxed on 20 of 20 steps, including 15–20 px screws, with no false boxes. One box (fan step 1) is much bigger than the part.
-- **Matching a loose part to its step** (20 photos):
-  - **9** answers were confident and right.
-  - **0** were confident and wrong.
-  - In the other 11 the app showed two candidates, and the right one was among them 10 times.
-- **What doesn't work yet:**
-  - Small plain parts like screws. The app says it isn't sure instead of guessing.
-  - Real phone photos with glare and blur. These haven't been tested yet.
+For the unit tests (15 cases) and the photo measurements:
 
 ```bash
 npm install
-npm test                                   # unit tests
-ONLY=dino/masked/cut CW=0.1 node tests/harness/eval.mjs tests/photos/fan /tmp/out
-python3 tests/e2e/smoke.py --width 390     # whole app in a real browser (Playwright)
+npm test
+node tests/harness/summary.mjs tests/photos/results/{fan,kb,remote,remote-moved}
 ```
 
-## Built with
+| Path | What it is |
+|---|---|
+| `src/` | The app: photo comparison, part matching, storage, screens |
+| `data/vocab.json` | The 50 part names with their CLIP vectors |
+| `samples/` | Sample photos |
+| `tests/unit/`, `tests/harness/`, `tests/photos/` | Unit tests, measurement scripts, test photos and results |
+| `devpost/` | Planning notes from the build |
 
-Planned and built with the [Build With AI: Basics](https://learn-ai-basics.devpost.com/) skill pack in Claude Code. The planning documents are in [`devpost/`](devpost/). The test photos were generated with OpenAI's image generation through Codex, and the prompts sit next to each image.
+GitHub Actions runs the unit tests before each deploy to GitHub Pages.
 
-## License
+## Limits
 
-MIT
+- Not measured on real phone photos yet.
+- Small, plain parts such as identical screws are the hardest to tell apart. Expect two suggestions instead of one.
+- Suggested names are rough. Rename them when they are wrong.
+- One teardown at a time, stored in one browser. Clearing the browser's data removes it.
+- An internet connection is needed on first use: libraries come from jsDelivr and models from Hugging Face.
+
+Planned and built with the [Build With AI: Basics](https://learn-ai-basics.devpost.com/) skill pack from Devpost. [MIT](LICENSE)
